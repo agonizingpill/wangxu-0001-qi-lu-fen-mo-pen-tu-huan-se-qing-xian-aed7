@@ -49,6 +49,21 @@ curl -fsS http://127.0.0.1:18420/auth/login \
 | 标样与模型 | `GET /calibration/coverage`、`POST /calibration/references`、`GET /jobs/{job_id}` | 标样以唯一编号追加；词汇覆盖、样本量和标签双类是计算条件 |
 | 首件与交接 | `POST /changeovers/{code}/first-article`、`GET /changeovers/{code}/handoff` | 首件须独立于试片人员、与当前轮和目标颜色一致；色差 ≤1.0 且异色点 ≤2 |
 
+## 成品退回后的留样追查
+
+成品因夹色退回后，班长对**同一喷房**立案追查：从涉事首件（其换色单与放行试片）起，收集该喷房此后所有**已放行首件的留样**。追查范围止于“此后最早放行且复检正常”的留样之前——即界点留样及其后留样都在界外；还没收到任何正常回单时不设界点，期间新放行的留样经 `POST /traces/{code}/include` 刷新后也纳入追查。
+
+立案时把当前标样语料整体冻结为快照（含条数与 SHA-256）。每条留样对应试片都用**这份开案标样**重估夹色风险，复验队列按“算不出的排最前、随后风险高的先验、最后按放行顺序”排序，结果与所用语料指纹随留样留存。晚到的复检回单到达后，按放行顺序重新划界：界点可前移，新出界的留样立即停止发出；已经领走的留样不受影响，照常收复检结果。
+
+| 职责 | API | 业务约束 |
+|---|---|---|
+| 立案追查 | `POST /traces` | 同一喷房同时只允许一个未结案追查；冻结开案标样，从涉事首件起收集同喷房放行留样 |
+| 追查详情与复验队列 | `GET /traces/{code}` | 返回界点、界内/界外留样、风险重估与 `worklist_order`（算不出的排最前） |
+| 纳入新放行留样 | `POST /traces/{code}/include` | 无正常回单时把立案后新放行的留样按同一标样快照重估并纳入 |
+| 登记复检回单 | `POST /traces/{code}/items/{changeover_code}/reinspection` | 正常回单按放行顺序重新划界；每条留样只登记一次，界外但已领走的仍可登记 |
+| 发样与回执 | `POST /traces/{code}/items/{changeover_code}/dispatch` | 界外留样停止发出；回执丢失重试幂等不重复发样，回执编号全表唯一 |
+| 结案 | `POST /traces/{code}/close` | 结案后拒绝再发样、复检或纳入；全程写 `investigation_events` 留痕 |
+
 ## 模型口径
 
 每项作业读取按标样编号排序的历史，分别独热编码上色和目标色，标准化清线时长、试片异色点、色差、残粉质量，使用 L2 正则化逻辑回归计算夹色概率。概率达到 0.45 时进入复洗，其他结果进入人工首件核验。作业保留概率、阈值、样本数和训练语料 SHA-256。训练至少需要 24 个标样、两个标签类别及对应的新旧颜色词汇。模拟标样使用随机种子 31109，模型参数固定，回放同一输入得到同一结论。
@@ -57,9 +72,10 @@ curl -fsS http://127.0.0.1:18420/auth/login \
 
 | 路径 | 职责 |
 |---|---|
-| `backend/domain/` | 换色约束、隔离计量、校准样本、模型、独立首件、HTTP 路由 |
+| `backend/domain/` | 换色约束、隔离计量、校准样本、模型、独立首件、留样追查、HTTP 路由 |
 | `backend/migrations/` | PostgreSQL 领域表、唯一索引、外键 |
 | `backend/core/` | JWT、异常映射、请求 ID、审计、队列、心跳 |
+| `backend/tests/` | 追查纯规则与事务编排的离线单元测试（`python -m pytest tests/`） |
 | `backend/scripts/seed_demo.py` | 演示数据初始化、内容指纹 |
 | `gateway/default.conf` | API 转发 |
 | `docker-compose.yml` | 网关、API、worker、数据库、Redis |
